@@ -48,8 +48,8 @@ import {
 } from './extensions.js';
 import { buildLaunchArgs } from './flags.js';
 import { type CdpIdentity, probeCdpIdentity } from './identity-probe.js';
-import { chromeProcsForDataDirAsync, classifyChromeProcess, pidAlive } from './process-table.js';
 import { holdPermissions } from './permissions.js';
+import { chromeProcsForDataDirAsync, classifyChromeProcess, pidAlive } from './process-table.js';
 import { healProfile } from './profile-heal.js';
 import { listAllProfileDirs, reconcileOnStartup } from './reconcile.js';
 import { killProcessTree, resolveBrowserPid, spawnDetachedChrome } from './spawn.js';
