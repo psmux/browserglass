@@ -73,6 +73,16 @@ describe('specConflicts / SHARE_SIGNIFICANT_FIELDS', () => {
     expect(specConflicts(DEFAULT_BROWSER_SPEC, other)).toContain('channel');
   });
 
+  it('takes two separate copies of the same extensions as the same, and other ones as different', () => {
+    const withExtension = (path: string): BrowserSpec => ({
+      ...DEFAULT_BROWSER_SPEC,
+      extensions: [{ kind: 'path', value: path, trusted: true }],
+    });
+    expect(specConflicts(withExtension('/opt/a'), withExtension('/opt/a'))).toEqual([]);
+    expect(specConflicts(withExtension('/opt/a'), withExtension('/opt/b'))).toEqual(['extensions']);
+    expect(specConflicts(withExtension('/opt/a'), DEFAULT_BROWSER_SPEC)).toEqual(['extensions']);
+  });
+
   it('is not significant on viewport, deliberately', () => {
     expect(SHARE_SIGNIFICANT_FIELDS).not.toContain('viewport');
     const other: BrowserSpec = {

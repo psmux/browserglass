@@ -53,7 +53,13 @@ function getSignificantField(
 
 function valuesEqual(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((v, i) => v === b[i]);
+    return a.length === b.length && a.every((v, i) => valuesEqual(v, b[i]));
+  }
+  // An extension is an object, and each request resolves its own copy.
+  if (a !== null && b !== null && typeof a === 'object' && typeof b === 'object') {
+    const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+    const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+    return [...keys].every((k) => valuesEqual(x[k], y[k]));
   }
   return a === b;
 }
