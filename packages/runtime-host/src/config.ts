@@ -116,6 +116,13 @@ export interface HostRuntimeConfig {
   /** Leave browsers running when `dispose()` is called, unless explicitly configured otherwise. */
   killOnShutdown?: boolean;
   maxConcurrentBrowsers?: number;
+  /**
+   * The browsers on this node are used by a person: signed in by hand, kept
+   * open, calls joined in them. Launches Chrome with the fewest switches the
+   * runtime can work with (sound on, sync allowed). Default false, the set
+   * unattended automation wants. See `flags.ts`'s `NOT_IN_EVERYDAY`.
+   */
+  everyday?: boolean;
 }
 
 /** Resolves `allowNoSandbox` from config, falling through to the `BGLS_UNSAFE_NO_SANDBOX=1` env spelling (one switch, two spellings). */

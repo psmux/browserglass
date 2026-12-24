@@ -22,6 +22,7 @@ import {
   type BrowserRuntime,
   type BrowserSpecInput,
   type LaunchRequest,
+  type Pool,
   newId,
 } from '@browserglass/protocol';
 import {
@@ -203,6 +204,10 @@ export interface EmbeddedGatewayOptions {
   readonly allowedOrigins?: readonly string[];
   /** `--tls-cert`/`--tls-key`: serves HTTPS/WSS instead of plain HTTP/WS when both are set. */
   readonly tls?: { readonly certPath: string; readonly keyPath: string };
+  /** `--extension`: absolute folders of unpacked extensions every browser of the default pool starts with. */
+  readonly extensions?: readonly string[];
+  /** `--everyday`: browsers a person signs in to and keeps open. See `HostRuntimeConfig.everyday`. */
+  readonly everyday?: boolean;
 }
 
 /** A running embedded gateway plus everything a caller needs to talk to it and shut it down. */
@@ -297,20 +302,32 @@ async function buildEmbeddedGatewayInner(opts: EmbeddedGatewayOptions): Promise<
   // Ensuring one here, backed by a stored default `BrowserSpec`, is what
   // makes a freshly started `bgls serve` actually able to acquire an
   // instance rather than failing the very first request.
-  if ((await store.getPoolByName(tenantId, DEFAULT_POOL_NAME)) === null) {
-    const spec = await store.upsertBrowserSpec(
-      tenantId,
-
-      remoteMode
-        ? {
-            ...DEFAULT_STORED_BROWSER_SPEC,
-            headless: 'off',
-            args: [],
-            remoteEndpointName: (opts.remoteEndpoints ?? [])[0]?.name ?? null,
-          }
-        : DEFAULT_STORED_BROWSER_SPEC,
-    );
+  //
+  // An existing row is pointed at the spec these options describe, so
+  // starting again with another `--extension` or `--everyday` takes effect
+  // instead of being ignored in favour of what the first start stored.
+  const spec = await store.upsertBrowserSpec(
+    tenantId,
+    remoteMode
+      ? {
+          ...DEFAULT_STORED_BROWSER_SPEC,
+          headless: 'off',
+          args: [],
+          remoteEndpointName: (opts.remoteEndpoints ?? [])[0]?.name ?? null,
+        }
+      : {
+          ...DEFAULT_STORED_BROWSER_SPEC,
+          // The machine's own graphics, in a real window.
+          ...(opts.everyday ? { headless: 'off' as const, args: [] } : {}),
+          extensions: opts.extensions ?? [],
+        },
+  );
+  const existingPool = await store.getPoolByName(tenantId, DEFAULT_POOL_NAME);
+  if (existingPool === null) {
     await store.createPool({ tenantId, name: DEFAULT_POOL_NAME, specId: spec.id });
+  } else {
+    // `Partial<Pool>` has no field for the spec id; both stores read it (see their `updatePool`).
+    await store.updatePool(tenantId, existingPool.id, { specId: spec.id } as Partial<Pool>);
   }
 
   // Reuse the existing session's signing key across a restart in the same
@@ -340,6 +357,7 @@ async function buildEmbeddedGatewayInner(opts: EmbeddedGatewayOptions): Promise<
       stateDir,
       profileRoot: profilesDir,
       killOnShutdown: opts.killOnShutdown ?? false,
+      everyday: opts.everyday ?? false,
       // Register the measured stealth profile so a caller may ask for
       // `browser.stealth: 'full'`; default spec stays 'off'.
       stealthProfiles: [MEASURED_STEALTH_PROFILE],
@@ -405,6 +423,11 @@ async function buildEmbeddedGatewayInner(opts: EmbeddedGatewayOptions): Promise<
               ...(opts.captureBurst !== undefined ? { captureBurst: opts.captureBurst } : {}),
             },
           }
+        : {}),
+      // A person's browser stays until it is closed, not until a 4 hour ceiling. A year, unless
+      // BGLS_SESSION_MAX_DURATION_MS says otherwise.
+      ...(opts.everyday && process.env['BGLS_SESSION_MAX_DURATION_MS'] === undefined
+        ? { session: { limits: { maxDurationMs: 365 * 86_400_000 } } }
         : {}),
       ...(opts.recordingsDir !== undefined ? { recordings: { dir: opts.recordingsDir } } : {}),
       auth: { keys: [key], issuer: appId, resolver: authResolver },

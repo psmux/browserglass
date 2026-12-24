@@ -140,3 +140,37 @@ export function stealthArgDeniedError(
     context: { profileName, deniedArgs: deniedArgs.join(',') },
   });
 }
+
+/**
+ * `E_EXTENSION_LOAD`: an extension the spec names is not in the browser.
+ * Fails the launch: a browser that is up without the extension its caller
+ * depends on looks healthy and does nothing.
+ */
+export function extensionLoadError(
+  path: string,
+  reason: string,
+  phase: LaunchPhase = 'postLaunch',
+): LaunchError {
+  return new LaunchError({
+    code: 'E_EXTENSION_LOAD',
+    phase,
+    message: `extension ${path} was not loaded: ${reason}`,
+    remediation:
+      'point the extension at an absolute path to an unpacked folder on the machine that runs Chrome, holding a valid manifest.json',
+    retryable: false,
+    context: { path },
+  });
+}
+
+/** `E_SPEC_CONFLICT`: Chrome refused a permission `spec.permissions` names, most often a name it does not know. */
+export function permissionGrantError(permissions: readonly string[], reason: string): LaunchError {
+  return new LaunchError({
+    code: 'E_SPEC_CONFLICT',
+    phase: 'postLaunch',
+    message: `browser permissions ${permissions.join(', ')} were not granted: ${reason}`,
+    remediation:
+      'use names Chrome knows, for example camera, microphone, notifications, geolocation or clipboard-read',
+    retryable: false,
+    context: { permissions: permissions.join(',') },
+  });
+}

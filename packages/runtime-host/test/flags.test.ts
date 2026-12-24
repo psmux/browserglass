@@ -559,103 +559,68 @@ describe('BrowserSpec.proxy reaches the command line', () => {
 });
 
 /**
- * `BrowserSpec.extensions` reaching the command line. Only `kind: 'path'`
- * (an unpacked directory) maps to a real Chrome flag; `crx` and `storeId`
- * entries are accepted by the type but produce no flag, matching
- * `capabilities()`'s `extensions.crx: false`.
+ * Google Chrome ignores `--load-extension` since 137, so extensions go in
+ * over CDP (`extensions.ts`) and the command line only has to allow that.
  */
-describe('BrowserSpec.extensions reaches the command line', () => {
-  it('emits --load-extension and --disable-extensions-except for kind: path entries, same path list', () => {
-    const built = buildLaunchArgs({
-      spec: {
-        ...fixtureBrowserSpec(),
-        extensions: [
-          { kind: 'path', value: 'C:\\ext\\one', trusted: true },
-          { kind: 'path', value: 'C:\\ext\\two', trusted: true },
-        ],
-      },
+describe('BrowserSpec.extensions on the command line', () => {
+  const build = (overrides: Parameters<typeof fixtureBrowserSpec>[0]) =>
+    buildLaunchArgs({
+      spec: fixtureBrowserSpec(overrides),
       profilePath: 'p',
       profileMode: 'persistent',
       allowNoSandbox: false,
     });
-    expect(built.args).toContain('--load-extension=C:\\ext\\one,C:\\ext\\two');
-    expect(built.args).toContain('--disable-extensions-except=C:\\ext\\one,C:\\ext\\two');
+  const SWITCH = '--enable-unsafe-extension-debugging';
+
+  it('allows the CDP load when an unpacked extension is named, and passes no dead flag', () => {
+    const { args } = build({
+      extensions: [{ kind: 'path', value: 'C:\\ext\\one', trusted: true }],
+    });
+    expect(args).toContain(SWITCH);
+    expect(args.some((a) => /load-extension|disable-extensions-except/.test(a))).toBe(false);
   });
 
-  it('emits neither extension flag when spec.extensions is empty', () => {
-    const built = buildLaunchArgs({
-      spec: { ...fixtureBrowserSpec(), extensions: [] },
-      profilePath: 'p',
-      profileMode: 'persistent',
-      allowNoSandbox: false,
-    });
+  it('leaves the switch out when there is nothing to load', () => {
+    expect(build({}).args).not.toContain(SWITCH);
     expect(
-      built.args.some(
-        (a) => a.startsWith('--load-extension') || a.startsWith('--disable-extensions-except'),
-      ),
-    ).toBe(false);
+      build({ extensions: [{ kind: 'crx', value: 'C:\\a.crx', trusted: true }] }).args,
+    ).not.toContain(SWITCH);
   });
 
-  it('skips kind: crx and kind: storeId entries; no flag installs either', () => {
-    const built = buildLaunchArgs({
-      spec: {
-        ...fixtureBrowserSpec(),
-        extensions: [
-          { kind: 'crx', value: 'C:\\ext\\packed.crx', trusted: true },
-          { kind: 'storeId', value: 'abcdefghijklmnopabcdefghijklmnop', trusted: true },
-        ],
-      },
+  it('rejects every extension switch from extraArgs', () => {
+    const evil = [
+      '--load-extension=C:\\evil',
+      '--disable-extensions-except=C:\\evil',
+      '--enable-unsafe-extension-debugging',
+    ];
+    const built = build({ extraArgs: evil });
+    expect(built.deniedExtraArgs.map((d) => d.arg)).toEqual(evil);
+    expect(built.args.some((a) => evil.includes(a))).toBe(false);
+  });
+});
+
+describe('everyday browsers', () => {
+  const build = (everyday: boolean) =>
+    buildLaunchArgs({
+      spec: fixtureBrowserSpec({ headless: 'off' }),
       profilePath: 'p',
       profileMode: 'persistent',
       allowNoSandbox: false,
-    });
-    expect(
-      built.args.some(
-        (a) => a.startsWith('--load-extension') || a.startsWith('--disable-extensions-except'),
-      ),
-    ).toBe(false);
+      everyday,
+    }).args;
+
+  it('keeps sound and sync, and still has what the runtime depends on', () => {
+    const args = build(true);
+    expect(args).not.toContain('--mute-audio');
+    expect(args).not.toContain('--disable-sync');
+    for (const flag of BACKGROUNDING_FLAGS) expect(args).toContain(flag);
+    expect(args).toContain('--remote-debugging-port=0');
+    expect(args).toContain('--remote-debugging-address=127.0.0.1');
+    expect(args).toContain('--noerrdialogs');
   });
 
-  it('mixes kinds correctly: only the path entries reach --load-extension', () => {
-    const built = buildLaunchArgs({
-      spec: {
-        ...fixtureBrowserSpec(),
-        extensions: [
-          { kind: 'crx', value: 'C:\\ext\\packed.crx', trusted: true },
-          { kind: 'path', value: 'C:\\ext\\one', trusted: true },
-        ],
-      },
-      profilePath: 'p',
-      profileMode: 'persistent',
-      allowNoSandbox: false,
-    });
-    expect(built.args).toContain('--load-extension=C:\\ext\\one');
-    expect(built.args.some((a) => a.includes('packed.crx'))).toBe(false);
-  });
-
-  /**
-   * The security point the task turned on this file for: `arg-lists.ts`'s
-   * `ARG_DENY` has `--load-extension` and `--disable-extensions-except` on
-   * it specifically so an app cannot smuggle either through `extraArgs`.
-   * Only the structured, operator-controlled `spec.extensions` field (never
-   * request-overridable, `settings.ts`'s `NEVER_OVERRIDABLE`) may produce
-   * either flag. This test proves the denylist still wins even once
-   * `buildLaunchArgs` itself knows how to emit both flags.
-   */
-  it('still rejects --load-extension and --disable-extensions-except from extraArgs, denylist wins', () => {
-    const built = buildLaunchArgs({
-      spec: {
-        ...fixtureBrowserSpec(),
-        extraArgs: ['--load-extension=C:\\evil\\ext', '--disable-extensions-except=C:\\evil\\ext'],
-      },
-      profilePath: 'p',
-      profileMode: 'persistent',
-      allowNoSandbox: false,
-    });
-    expect(built.args.some((a) => a.includes('evil'))).toBe(false);
-    expect(built.deniedExtraArgs.map((d) => d.arg)).toEqual([
-      '--load-extension=C:\\evil\\ext',
-      '--disable-extensions-except=C:\\evil\\ext',
-    ]);
+  it('changes nothing unless asked for', () => {
+    expect(build(false)).toContain('--mute-audio');
+    expect(build(false)).toContain('--disable-sync');
   });
 });

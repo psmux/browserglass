@@ -327,7 +327,7 @@ export interface TerminateResult {
 // ── Launch error catalogue ──────────────────────────────────────────────
 
 /**
- * The 19 launch error codes, exported from `protocol` so every runtime and the CLI agree
+ * The launch error codes, exported from `protocol` so every runtime and the CLI agree
  * on the same names.
  */
 export type LaunchErrorCode =
@@ -363,7 +363,9 @@ export type LaunchErrorCode =
    * make reachable: before it, `stealth: 'full'` was accepted, stored, and
    * did nothing, with no error and no signal that nothing ran.
    */
-  | 'E_STEALTH_PROFILE_MISSING';
+  | 'E_STEALTH_PROFILE_MISSING'
+  /** An extension `spec.extensions` names could not be loaded into the browser. */
+  | 'E_EXTENSION_LOAD';
 
 /**
  * Thrown by a runtime when `launch()` or `attach()` fails. `code` never

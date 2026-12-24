@@ -493,6 +493,18 @@ export interface ExtensionRef {
   trusted: boolean;
 }
 
+/**
+ * Reads one `StoredBrowserSpec.extensions` entry. The router writes
+ * `kind:value`; an operator's own pool row may hold a bare folder path.
+ * Only the three known kinds count as a prefix, so `C:\ext` stays a path.
+ */
+export function extensionRefFromStored(stored: string): ExtensionRef {
+  const match = /^(path|crx|storeId):(.*)$/s.exec(stored);
+  return match
+    ? { kind: match[1] as ExtensionRef['kind'], value: match[2] as string, trusted: true }
+    : { kind: 'path', value: stored, trusted: true };
+}
+
 /** Client hints reported by Chrome for a resolved `BrowserSpec`. */
 export interface ClientHintsSpec {
   brands: readonly { brand: string; version: string }[];

@@ -7,6 +7,8 @@
  * split).
  */
 
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { defineCommand } from 'citty';
 import { GLOBAL_ARGS, resolveGlobalFlags } from '../context.js';
 import { buildEmbeddedGateway } from '../gateway.js';
@@ -74,6 +76,16 @@ export const serveCommand = defineCommand({
       type: 'boolean',
       description:
         "Accepted; per-request browser.headless remains the caller's own choice in this build.",
+    },
+    extension: {
+      type: 'string',
+      description:
+        'Folder of an unpacked extension every browser starts with. Repeatable. The launch fails if Chrome does not load it.',
+    },
+    everyday: {
+      type: 'boolean',
+      description:
+        'For browsers a person signs in to and keeps open: a real window, sound on, the fewest Chrome switches, and no 4 hour limit.',
     },
     'max-instances': { type: 'string', description: 'Default 20.' },
     'max-memory-mb': { type: 'string', description: 'Accepted; not enforced in this build.' },
@@ -263,6 +275,23 @@ export const serveCommand = defineCommand({
         }
       : undefined;
 
+    const extensions = [args.extension ?? []].flat().map((dir) => resolve(String(dir)));
+    const badExtension = extensions.find((dir) => !existsSync(join(dir, 'manifest.json')));
+    if (badExtension !== undefined) {
+      printer.error(
+        `--extension ${badExtension}: there is no manifest.json in that folder. Point it at the unpacked extension itself.`,
+      );
+      process.exitCode = EXIT_CODES.usageError;
+      return;
+    }
+    if (runtimeKinds.includes('remote') && (extensions.length > 0 || args.everyday === true)) {
+      printer.error(
+        '--extension and --everyday need --runtime host: with "remote" Chrome was started by somebody else. Run bgls serve on the machine that has the browser.',
+      );
+      process.exitCode = EXIT_CODES.usageError;
+      return;
+    }
+
     let gateway: Awaited<ReturnType<typeof buildEmbeddedGateway>>;
     try {
       const remoteEndpoints = (process.env['BGLS_REMOTE_ENDPOINTS'] ?? '')
@@ -280,6 +309,8 @@ export const serveCommand = defineCommand({
         // rather than leave it running with nothing left to manage it.
         killOnShutdown: true,
         ...(runtimeKinds.includes('remote') ? { runtime: 'remote' as const, remoteEndpoints } : {}),
+        ...(extensions.length > 0 ? { extensions } : {}),
+        ...(args.everyday === true ? { everyday: true } : {}),
         listenHost: host,
         listenPort: port,
         ...(store?.kind === 'sqlite' ? { storePath: store.path } : {}),

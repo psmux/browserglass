@@ -72,6 +72,7 @@
 
 import { isArgAllowed } from '@browserglass/protocol';
 import type { BrowserSpec, HeadlessMode } from '@browserglass/protocol';
+import { unpackedExtensionPaths } from './extensions.js';
 
 /**
  * The three flags that, together, keep an unfocused or occluded window
@@ -211,6 +212,25 @@ const UNCONDITIONAL_BASE_FLAGS = [
   '--mute-audio',
 ] as const;
 
+/**
+ * The switches left out of a browser a person uses (`everyday`): accounts
+ * signed in by hand, calls joined, sound that must be heard. Each one either
+ * takes something away from that person or makes a Chrome no person runs, and
+ * nothing in this runtime depends on them. What stays is what the runtime
+ * does depend on: the debugging port, the backgrounding set the live view
+ * needs, and the flags that stop a dialog nobody can see in the stream.
+ */
+const NOT_IN_EVERYDAY: ReadonlySet<string> = new Set([
+  '--disable-sync',
+  '--disable-hang-monitor',
+  '--disable-prompt-on-repost',
+  '--disable-domain-reliability',
+  '--disable-breakpad',
+  '--disable-dev-shm-usage',
+  '--force-color-profile=srgb',
+  '--mute-audio',
+]);
+
 /** Ephemeral profile footprint flags. */
 const EPHEMERAL_FOOTPRINT_FLAGS = [
   '--disk-cache-size=67108864',
@@ -270,6 +290,8 @@ export interface BuildLaunchArgsOptions {
    * user agent a headful window of the same build sends (see `headfulUserAgent`). Omitted: no such flag.
    */
   browserVersion?: string;
+  /** `HostRuntimeConfig.everyday`: leave out the switches in {@link NOT_IN_EVERYDAY}. */
+  everyday?: boolean;
 }
 
 /**
@@ -336,11 +358,12 @@ export function buildLaunchArgs(opts: BuildLaunchArgsOptions): BuiltLaunchArgs {
     displayName,
     stealthArgs,
     browserVersion,
+    everyday = false,
   } = opts;
   const args: string[] = [
     `--user-data-dir=${profilePath}`,
     '--remote-debugging-port=0',
-    ...UNCONDITIONAL_BASE_FLAGS,
+    ...UNCONDITIONAL_BASE_FLAGS.filter((flag) => !(everyday && NOT_IN_EVERYDAY.has(flag))),
     ...platformSpecificFlags(),
   ];
 
@@ -456,36 +479,13 @@ export function buildLaunchArgs(opts: BuildLaunchArgsOptions): BuiltLaunchArgs {
   // `createTargetRegistry`; this function has nothing to add to that
   // command line either way.
 
-  // `BrowserSpec.extensions` was accepted, stored, read back, and then
-  // dropped here, the same gap `userAgent` had above (see that comment):
-  // this runtime emitted no extension flags at all. `--load-extension`
-  // takes a comma separated list of UNPACKED extension directories, and it
-  // is the only one of the three `ExtensionRef.kind` values Chrome's
-  // command line actually supports. There is no launch flag that installs
-  // a packed `.crx` or a Web Store `storeId` without a user gesture or an
-  // enterprise policy, so entries of those two kinds are accepted by the
-  // type, deliberately not attempted here, and `capabilities()` says so
-  // (`crx: false`). In practice this is not a live restriction today:
-  // both store mappers (`store-sqlite`'s and `store-postgres`'s
-  // `storedSpecToBrowserSpec`) only ever produce `kind: 'path'`.
-  //
-  // `--disable-extensions-except` rides alongside `--load-extension`, over
-  // the identical path list: without it, a PERSISTENT profile that has
-  // picked up other extensions across its lifetime keeps loading those
-  // too, which is not what a spec naming a specific extension set means.
-  //
-  // Chrome's `headless=new` has real, documented limits on extension
-  // loading (no browser action UI, and MV2 extensions do not run at all),
-  // so passing these flags under `headless: 'new'` is not a promise the
-  // extension behaves as it would headful; see `capabilities()`'s
-  // `withHeadlessNew: false`.
-  const unpackedExtensionPaths = spec.extensions
-    .filter((ext) => ext.kind === 'path')
-    .map((ext) => ext.value);
-  if (unpackedExtensionPaths.length > 0) {
-    args.push(`--load-extension=${unpackedExtensionPaths.join(',')}`);
-    args.push(`--disable-extensions-except=${unpackedExtensionPaths.join(',')}`);
-  }
+  // `--load-extension` and `--disable-extensions-except` are deliberately
+  // absent: Google Chrome ignores them since 137, without a word. The
+  // extensions go in over CDP once the browser is up (`extensions.ts`), and
+  // this switch is what makes Chrome accept that call. Only with an
+  // extension to load: it widens what the debugging port may do.
+  if (unpackedExtensionPaths(spec.extensions).length > 0)
+    args.push('--enable-unsafe-extension-debugging');
 
   // Never the default; only ever passed once a GPU init failure has been
   // observed and remembered for this node.

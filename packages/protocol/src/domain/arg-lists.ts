@@ -47,7 +47,7 @@ export const ARG_ALLOW: readonly RegExp[] = [
   // GL backend selection. Headful Chrome under Xvfb otherwise ends up with
   // --disable-gpu after one GPU-init failure and exposes NO WebGL at all (a loud automation tell).
   /^--use-gl=(angle|egl)$/,
-  /^--use-angle=(vulkan|swiftshader|gl|default)$/,
+  /^--use-angle=(vulkan|swiftshader|gl|gl-egl|metal|d3d11|default)$/,
   /^--enable-features=[A-Za-z0-9_,]+$/,
   /^--ignore-gpu-blocklist$/,
   /^--enable-unsafe-swiftshader$/,
@@ -66,6 +66,10 @@ export const ARG_ALLOW: readonly RegExp[] = [
   // A page can tell fake devices by their labels, so a run that must look human grants a real device instead.
   /^--use-fake-device-for-media-stream$/,
   /^--use-fake-ui-for-media-stream$/,
+  // Calls: remote sound and video start without a click, and a page may capture its own tab without a picker
+  // nobody can answer in the live view. The second lets every page in that browser do so.
+  /^--autoplay-policy=no-user-gesture-required$/,
+  /^--auto-accept-this-tab-capture$/,
 ] as const;
 
 /**

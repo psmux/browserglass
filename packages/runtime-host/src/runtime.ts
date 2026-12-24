@@ -41,9 +41,15 @@ import {
   profileLockedError,
   stealthArgDeniedError,
 } from './errors.js';
+import {
+  assertExtensionFolders,
+  loadUnpackedExtensions,
+  unpackedExtensionPaths,
+} from './extensions.js';
 import { buildLaunchArgs } from './flags.js';
 import { type CdpIdentity, probeCdpIdentity } from './identity-probe.js';
 import { chromeProcsForDataDirAsync, classifyChromeProcess, pidAlive } from './process-table.js';
+import { holdPermissions } from './permissions.js';
 import { healProfile } from './profile-heal.js';
 import { listAllProfileDirs, reconcileOnStartup } from './reconcile.js';
 import { killProcessTree, resolveBrowserPid, spawnDetachedChrome } from './spawn.js';
@@ -108,6 +114,8 @@ export class HostRuntime implements BrowserRuntime {
   private readonly stateStore: StateFileStore;
   private readonly live = new Map<string, LiveEntry>();
   private readonly meta = new Map<string, HandleMeta>();
+  /** Per instance, what ends its permission grants. See `permissions.ts`. */
+  private readonly permissionHolds = new Map<string, () => void>();
   private readonly inFlightLaunches = new Map<string, Promise<LaunchedBrowser>>();
   private readonly currentlyLaunchingPids = new Set<number>();
   private gpuInitFailureSeen = false;
@@ -176,7 +184,7 @@ export class HostRuntime implements BrowserRuntime {
   capabilities(): RuntimeCapabilities {
     const notes: string[] = [
       'xvfb-headful is not implemented yet; only headless: new and headless: off are available',
-      'extensions supports only ExtensionRef.kind "path" (an unpacked directory), via --load-extension and --disable-extensions-except; "crx" and "storeId" entries are accepted by the type but no flag installs them, hence extensions.crx: false',
+      'extensions supports only ExtensionRef.kind "path" (an unpacked directory), loaded over CDP on every launch; "crx" and "storeId" entries are accepted by the type but nothing installs them, hence extensions.crx: false',
       'extension loading under headless: new is subject to real limits in that mode (no browser action UI, MV2 extensions do not run at all), hence extensions.withHeadlessNew: false',
       "proxyPerInstance covers the launch flags, --proxy-server and --proxy-bypass-list; proxy.username/password are answered separately at the CDP layer, because no launch flag carries a credential (packages/core/src/cdp/proxy-auth.ts's ProxyAuthHandler, armed per page/iframe target by packages/core/src/cdp/target-registry.ts, re-armed across cross origin navigation, an ordinary re-attach, and a transport reconnect, and composed with RequestGate on a shared session through CdpBridge.armProxyAuth/disarmProxyAuth so the two Fetch consumers never silently disable each other)",
       "proxyAuthPerInstance is true as of the pass that threaded BrowserSpec.proxy.username/password into createTargetRegistry's proxyAuthCredentials argument at both call sites in packages/server/src/session/factory.ts, the fresh attach and the restart; before that the CDP implementation existed and nothing fed it, which is why this flag was false while the code underneath it worked. The credential reaches exactly one CDP call, Fetch.continueWithAuth, and packages/server/test/session/factory-proxy-auth.test.ts drives a real Fetch.authRequired challenge and asserts the password appears nowhere else, in no other call and in no log line",
@@ -287,6 +295,9 @@ export class HostRuntime implements BrowserRuntime {
     // `stealth.ts`'s own doc comment).
     const stealthProfile = resolveRequiredStealthProfile(this.config, req.spec);
 
+    const extensionPaths = unpackedExtensionPaths(req.spec.extensions);
+    assertExtensionFolders(extensionPaths);
+
     // Headful Chrome on Linux with no display prints "Missing X server or
     // $DISPLAY" and exits, which would otherwise surface 45 seconds later
     // as a CDP timeout that says nothing about the cause.
@@ -379,6 +390,7 @@ export class HostRuntime implements BrowserRuntime {
       disableGpu: this.gpuInitFailureSeen,
       stealthArgs: stealthProfile?.launchArgs(req.spec) ?? [],
       browserVersion: resolved.version,
+      everyday: this.config.everyday ?? false,
     });
     if (stealthProfile && deniedStealthArgs.length > 0) {
       // A registered profile's own args, not app-supplied `extraArgs`: see
@@ -458,6 +470,17 @@ export class HostRuntime implements BrowserRuntime {
       }),
     );
 
+    try {
+      await loadUnpackedExtensions(handle.cdpWsUrl, extensionPaths, req.deadlineAt);
+      this.permissionHolds.set(
+        req.instanceId,
+        await holdPermissions(handle.cdpWsUrl, req.spec.permissions, req.deadlineAt),
+      );
+    } catch (err) {
+      await killProcessTree(realPid, 'SIGKILL');
+      throw err;
+    }
+
     this.registerLive(
       req.instanceId,
       handle,
@@ -514,6 +537,12 @@ export class HostRuntime implements BrowserRuntime {
 
     this.registerLive(req.instanceId, handle, meta);
     return handle;
+  }
+
+  /** Closes the connection holding an instance's permission grants (`permissions.ts`), if it has one. */
+  private dropPermissionHold(instanceId: string): void {
+    this.permissionHolds.get(instanceId)?.();
+    this.permissionHolds.delete(instanceId);
   }
 
   private buildHandle(opts: {
@@ -692,6 +721,7 @@ export class HostRuntime implements BrowserRuntime {
       stopSupervision: () => {
         live?.supervisor.stop();
         this.live.delete(handle.instanceId);
+        this.dropPermissionHold(handle.instanceId);
         this.meta.delete(handle.instanceId);
         this.stateStore.remove(handle.instanceId);
       },
@@ -721,6 +751,7 @@ export class HostRuntime implements BrowserRuntime {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    for (const instanceId of [...this.permissionHolds.keys()]) this.dropPermissionHold(instanceId);
     const kills: Promise<unknown>[] = [];
     for (const [instanceId, entry] of this.live) {
       entry.supervisor.stop();

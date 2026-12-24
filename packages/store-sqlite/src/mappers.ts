@@ -46,6 +46,7 @@ import type {
   UsageRow,
   Viewer,
 } from '@browserglass/protocol';
+import { extensionRefFromStored } from '@browserglass/protocol';
 import {
   DEFAULT_POOL_LIMITS,
   DEFAULT_QUOTA_LIMITS,
@@ -220,11 +221,7 @@ export function rowToStoredBrowserSpec(row: BrowserSpecRow): StoredBrowserSpec {
 /** Expands a stored, content addressed spec into the fully merged `BrowserSpec` domain shape `Pool.template`/`Instance.spec` carry. Fields `StoredBrowserSpec` has no column for take documented, conservative defaults. */
 export function storedSpecToBrowserSpec(stored: StoredBrowserSpec): BrowserSpec {
   const limits = stored.limits as StoredLimits;
-  const extensions: readonly ExtensionRef[] = stored.extensions.map((value) => ({
-    kind: 'path' as const,
-    value,
-    trusted: true,
-  }));
+  const extensions: readonly ExtensionRef[] = stored.extensions.map(extensionRefFromStored);
   return {
     engine: stored.engine,
     channel: stored.channel,
