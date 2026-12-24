@@ -99,4 +99,16 @@ describe('InputCapture: pointer down/move/up', () => {
     expect(moves[0]!.x).toBe(-50);
     expect(moves[0]!.y).toBe(500);
   });
+
+  it('prevents the mousedown default, which is where WebKit takes focus from the IME input', () => {
+    const { canvas, capture } = makeInputCapture();
+    const press = () => {
+      const e = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      canvas.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(press()).toBe(true);
+    capture.destroy();
+    expect(press()).toBe(false);
+  });
 });

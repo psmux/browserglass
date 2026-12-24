@@ -93,6 +93,14 @@ function isRestorableUrl(url: string | null): boolean {
 }
 
 /** One target's per-Session bookkeeping: its `Stream`, watchdog, lazily-built `ControlLeaseEngine`, and the participant set the watchdog reads. */
+/**
+ * How long a target keeps its capture after the last viewer's connection
+ * dropped, so a viewer that reconnects finds its stream and its control
+ * lease. Matches the gateway's default resume window. A target somebody else
+ * wants to watch takes the slot sooner, see `Session.acquireTargetState`.
+ */
+const ABANDONED_TARGET_LINGER_MS = 120_000;
+
 interface PerTargetState {
   readonly targetId: TargetId;
   readonly stream: Stream;
@@ -330,6 +338,8 @@ export class Session {
   /** Set synchronously, immediately before `inputDispatcher.enqueue()`, and read back inside the `checkFencing` closure; see the module doc's note on `InputDispatcherOptions.checkFencing`'s signature gap. */
   private fencingTargetId: string | null = null;
 
+  /** Targets whose last viewer disconnected without unsubscribing, oldest first, each with the timer that ends it. */
+  private readonly abandoned = new Map<string, ReturnType<Clock['setTimer']>>();
   private idleTimer: ReturnType<Clock['setTimer']> | null = null;
   private graceTimer: ReturnType<Clock['setTimer']> | null = null;
   private maxDurationTimer: ReturnType<Clock['setTimer']> | null = null;
@@ -452,15 +462,55 @@ export class Session {
     if (!viewer) return;
     for (const targetId of [...this.perTarget.keys()]) {
       const per = this.perTarget.get(targetId);
-      per?.viewerIds.delete(viewerId);
+      const wasWatching = per?.viewerIds.delete(viewerId) ?? false;
       const engine = per?.leaseEngine;
       engine?.handleSocketClosed(viewerId);
+      if (wasWatching && per?.viewerIds.size === 0) this.abandon(targetId);
     }
     this.viewers.delete(viewerId);
     if (this.viewers.size === 0) {
       this.applyEvent('lastViewerLeft', { zeroViewers: true });
       this.armIdleTimer();
       this.armNoViewerTimer();
+    }
+  }
+
+  /** Ends `targetId`'s capture unless a viewer comes back to it within the linger. */
+  private abandon(targetId: string): void {
+    this.reclaimed(targetId);
+    this.abandoned.set(
+      targetId,
+      this.clock.setTimer(() => {
+        this.abandoned.delete(targetId);
+        void this.teardownTarget(targetId);
+      }, ABANDONED_TARGET_LINGER_MS),
+    );
+  }
+
+  /** `targetId` is watched again, or gone: it no longer counts as abandoned. */
+  private reclaimed(targetId: string): void {
+    const timer = this.abandoned.get(targetId);
+    if (timer !== undefined) this.clock.clearTimer(timer);
+    this.abandoned.delete(targetId);
+  }
+
+  /**
+   * `ensureTargetState`, except that at the stream cap a target nobody is
+   * watching any more gives up its slot, the longest abandoned first. Only
+   * when every slot is being watched does `E_STREAM_LIMIT` reach the caller.
+   */
+  private async acquireTargetState(targetId: string): Promise<PerTargetState> {
+    for (;;) {
+      try {
+        const per = this.ensureTargetState(targetId);
+        this.reclaimed(targetId);
+        return per;
+      } catch (err) {
+        const oldest = this.abandoned.keys().next().value;
+        if ((err as { code?: string }).code !== 'E_STREAM_LIMIT' || oldest === undefined) throw err;
+        this.reclaimed(oldest);
+        await this.teardownTarget(oldest);
+      }
     }
   }
 
@@ -619,7 +669,7 @@ export class Session {
     // half torn down state, and the teardown would then remove the capture
     // source out from under the new viewer, leaving it with no frames.
     await this.tearingDown.get(targetId);
-    const per = this.ensureTargetState(targetId);
+    const per = await this.acquireTargetState(targetId);
     const handle = await this.registry.attach(targetId as TargetId);
     await this.activation.ensureSubscribed(targetId as TargetId, handle.id);
     per.viewerIds.add(viewerId);
@@ -717,6 +767,7 @@ export class Session {
   private teardownTarget(targetId: string): Promise<void> {
     const running = this.tearingDown.get(targetId);
     if (running) return running;
+    this.reclaimed(targetId);
     const p = this.runTeardown(targetId).finally(() => {
       if (this.tearingDown.get(targetId) === p) this.tearingDown.delete(targetId);
     });
@@ -1654,6 +1705,7 @@ export class Session {
 
   /** Tears everything down: every target, every timer, every registry subscription. Idempotent. */
   dispose(): void {
+    for (const targetId of [...this.abandoned.keys()]) this.reclaimed(targetId);
     this.clearIdleTimers();
     if (this.maxDurationTimer) {
       this.clock.clearTimer(this.maxDurationTimer);

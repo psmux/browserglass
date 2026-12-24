@@ -85,6 +85,7 @@ export class InputCapture {
     this.container.appendChild(this.imeInput);
 
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('mousedown', this.onMouseDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
     this.canvas.addEventListener('pointercancel', this.onPointerCancelOrLost);
@@ -147,6 +148,7 @@ export class InputCapture {
     if (this.moveRafId) cancelAnimationFrame(this.moveRafId);
     if (this.wheelRafId) cancelAnimationFrame(this.wheelRafId);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('mousedown', this.onMouseDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
     this.canvas.removeEventListener('pointercancel', this.onPointerCancelOrLost);
@@ -199,6 +201,16 @@ export class InputCapture {
     }
     this.heldButtons.clear();
   }
+
+  /**
+   * WebKit moves focus on `mousedown`, and does so even when `pointerdown`
+   * was prevented, so the focus given to the IME input there was lost again
+   * and typing went nowhere in Safari. Chromium and Firefox skip the
+   * `mousedown` of a prevented `pointerdown`, which makes this harmless there.
+   */
+  private readonly onMouseDown = (e: MouseEvent): void => {
+    if (this.keyboardEnabled) e.preventDefault();
+  };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.canvas.setPointerCapture(e.pointerId);

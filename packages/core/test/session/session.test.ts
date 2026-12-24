@@ -538,6 +538,68 @@ describe('Session input dispatch fencing wiring', () => {
  * reliably frees the slot for reuse.
  */
 describe('Session stream cap (per window isolation)', () => {
+  async function twoTabs() {
+    const { bridge, registry, world, instanceId } = await startFakeRegistry();
+    world.targetInfos = [
+      { targetId: 'cdp-a', type: 'page', title: 'A', url: 'https://a.example', attached: false },
+      { targetId: 'cdp-b', type: 'page', title: 'B', url: 'https://b.example', attached: false },
+    ];
+    await registry.resync();
+    const clock = createManualClock();
+    const session = new Session({
+      id: 'sess_cap' as never,
+      instanceId,
+      tenantId: 't',
+      nodeId: 'n',
+      bridge,
+      registry,
+      clock,
+      onEffect: () => {},
+      maxStreamsPerInstance: 1,
+    });
+    session.provision();
+    const join = (id: string) =>
+      session.addViewer({
+        id,
+        tenantId: 't',
+        appId: 'a',
+        subject: 's',
+        capabilities: ['view'],
+        kind: 'human',
+        isAdmin: false,
+        connectedAtMs: 0,
+      });
+    return { session, clock, join, a: registry.tabs()[0]!.id, b: registry.tabs()[1]!.id };
+  }
+
+  it('a viewer that disconnects gives its slot to the next tab', async () => {
+    const { session, join, a, b } = await twoTabs();
+    join('vwr_1');
+    await session.subscribe('vwr_1', a);
+    session.removeViewer('vwr_1');
+    expect(session.streamHandleFor(a)).toBeDefined();
+    join('vwr_2');
+    await session.subscribe('vwr_2', b);
+    expect(session.streamHandleFor(a)).toBeUndefined();
+    await expect(session.subscribe('vwr_2', a)).rejects.toMatchObject({ code: 'E_STREAM_LIMIT' });
+  });
+
+  it('a viewer that comes back in time keeps the stream, and one that does not ends it', async () => {
+    const { session, clock, join, a } = await twoTabs();
+    join('vwr_1');
+    await session.subscribe('vwr_1', a);
+    const stream = session.streamHandleFor(a)?.stream;
+    session.removeViewer('vwr_1');
+    clock.advance(60_000);
+    join('vwr_1');
+    await session.subscribe('vwr_1', a);
+    clock.advance(119_000);
+    expect(session.streamHandleFor(a)?.stream).toBe(stream);
+    session.removeViewer('vwr_1');
+    clock.advance(120_000);
+    await vi.waitFor(() => expect(session.streamHandleFor(a)).toBeUndefined());
+  });
+
   it('subscribe raises E_STREAM_LIMIT past the configured cap, and tearing a target down frees its slot for the next one', async () => {
     const { bridge, registry, world, instanceId } = await startFakeRegistry();
     world.targetInfos = [
