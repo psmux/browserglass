@@ -107,8 +107,24 @@ export class TargetActivationPolicy {
   /** windowId (or `UNKNOWN_WINDOW_ID`) -> the target currently active (live-streaming) in that window. */
   private activeByWindow = new Map<number, TargetId>();
 
+  /** The last queued change; see {@link exclusive}. */
+  private tail: Promise<unknown> = Promise.resolve();
+
   constructor(opts: TargetActivationPolicyOptions) {
     this.opts = opts;
+  }
+
+  /**
+   * Runs one change of captures at a time. Every change awaits Chrome
+   * between reading `captures` and writing it, so two viewers subscribing
+   * to or activating the same target at once would both find no source to
+   * stop and both start a screencast. Chrome refuses the second one
+   * ("Screencast is already active"), and the first source would be lost.
+   */
+  private exclusive<T>(change: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(change, change);
+    this.tail = run.catch(() => undefined);
+    return run;
   }
 
   /** The active target of `windowId`, or `null` if that window has no active target (or no window with that id is tracked yet). */
@@ -175,7 +191,14 @@ export class TargetActivationPolicy {
    * stop-before-replace rule keeps this from leaking the stale one; a
    * capture whose mode already matches is returned unchanged.
    */
-  async ensureSubscribed(targetId: TargetId, sessionId: CdpSessionId): Promise<FrameSource> {
+  ensureSubscribed(targetId: TargetId, sessionId: CdpSessionId): Promise<FrameSource> {
+    return this.exclusive(() => this.ensureSubscribedNow(targetId, sessionId));
+  }
+
+  private async ensureSubscribedNow(
+    targetId: TargetId,
+    sessionId: CdpSessionId,
+  ): Promise<FrameSource> {
     const windowKey = await this.windowKeyFor(targetId);
     const currentActive = this.activeByWindow.get(windowKey) ?? null;
     const mode: CaptureMode =
@@ -206,7 +229,11 @@ export class TargetActivationPolicy {
    * active in its own. A no-op if `targetId` is already its window's
    * active target.
    */
-  async activate(targetId: TargetId): Promise<void> {
+  activate(targetId: TargetId): Promise<void> {
+    return this.exclusive(() => this.activateNow(targetId));
+  }
+
+  private async activateNow(targetId: TargetId): Promise<void> {
     const windowKey = await this.windowKeyFor(targetId);
     if (this.activeByWindow.get(windowKey) === targetId) {
       return;
@@ -250,7 +277,11 @@ export class TargetActivationPolicy {
    * after a rung re-establishes a CDP session; it never changes which
    * target is active, only restarts capture on the new session.
    */
-  async rebuild(targetId: TargetId, sessionId: CdpSessionId): Promise<FrameSource> {
+  rebuild(targetId: TargetId, sessionId: CdpSessionId): Promise<FrameSource> {
+    return this.exclusive(() => this.rebuildNow(targetId, sessionId));
+  }
+
+  private async rebuildNow(targetId: TargetId, sessionId: CdpSessionId): Promise<FrameSource> {
     let mode = this.captures.get(targetId)?.mode;
     if (mode === undefined) {
       const windowKey = await this.windowKeyFor(targetId);
@@ -267,7 +298,11 @@ export class TargetActivationPolicy {
    * whole window with nothing live; drops the window from `activeByWindow`
    * once it has no subscribed target left instead.
    */
-  async remove(targetId: TargetId): Promise<void> {
+  remove(targetId: TargetId): Promise<void> {
+    return this.exclusive(() => this.removeNow(targetId));
+  }
+
+  private async removeNow(targetId: TargetId): Promise<void> {
     const existing = this.captures.get(targetId);
     if (!existing) {
       return;
@@ -296,8 +331,17 @@ export class TargetActivationPolicy {
       return;
     }
     await this.opts.registry.activate(sibling).catch(() => undefined);
-    await this.rebuildAs(sibling, siblingTarget.cdpSessionId as CdpSessionId, 'active');
-    this.activeByWindow.set(windowKey, sibling);
+    // The target being removed is gone either way, so a sibling Chrome will
+    // not stream live must not fail its removal. It keeps a polled picture.
+    try {
+      await this.rebuildAs(sibling, siblingTarget.cdpSessionId as CdpSessionId, 'active');
+      this.activeByWindow.set(windowKey, sibling);
+    } catch {
+      this.captures.delete(sibling);
+      await this.rebuildAs(sibling, siblingTarget.cdpSessionId as CdpSessionId, 'background').catch(
+        () => undefined,
+      );
+    }
   }
 
   /**

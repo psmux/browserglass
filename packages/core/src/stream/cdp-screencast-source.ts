@@ -66,17 +66,13 @@ export class CdpScreencastSource implements FrameSource {
       this.handleFrame(data, metadata);
     });
 
-    await this.bridge.send(
-      'Page.startScreencast',
-      {
-        format: spec.codec === 'png' ? 'png' : 'jpeg',
-        quality: spec.codec === 'png' ? undefined : spec.quality,
-        maxWidth: spec.maxWidth,
-        maxHeight: spec.maxHeight,
-        everyNthFrame: Math.max(1, spec.everyNthFrame),
-      },
-      this.sessionId,
-    );
+    try {
+      await this.startScreencast(spec);
+    } catch (err) {
+      this.unsub?.();
+      this.unsub = null;
+      throw err;
+    }
     this.running = true;
     this._healthy = true;
   }
@@ -89,20 +85,35 @@ export class CdpScreencastSource implements FrameSource {
     if (!this.running) {
       return;
     }
-    // `Page.startScreencast` may be called again on the same session to
-    // change parameters; Chrome accepts a fresh call without an explicit
-    // stop first.
-    await this.bridge.send(
-      'Page.startScreencast',
-      {
-        format: this.spec.codec === 'png' ? 'png' : 'jpeg',
-        quality: this.spec.codec === 'png' ? undefined : this.spec.quality,
-        maxWidth: this.spec.maxWidth,
-        maxHeight: this.spec.maxHeight,
-        everyNthFrame: Math.max(1, this.spec.everyNthFrame),
-      },
-      this.sessionId,
-    );
+    await this.startScreencast(this.spec);
+  }
+
+  /**
+   * Chrome refuses a second `Page.startScreencast` on a target that already
+   * casts ("Screencast is already active"), also when the first one came
+   * from an earlier source or was never stopped. So a running cast is
+   * stopped first.
+   */
+  private async startScreencast(spec: FrameSourceSpec): Promise<void> {
+    const params = {
+      format: spec.codec === 'png' ? 'png' : 'jpeg',
+      quality: spec.codec === 'png' ? undefined : spec.quality,
+      maxWidth: spec.maxWidth,
+      maxHeight: spec.maxHeight,
+      everyNthFrame: Math.max(1, spec.everyNthFrame),
+    };
+    if (this.running) {
+      await this.bridge.send('Page.stopScreencast', undefined, this.sessionId);
+    }
+    try {
+      await this.bridge.send('Page.startScreencast', params, this.sessionId);
+    } catch (err) {
+      if (!(err instanceof Error) || !/already active/i.test(err.message)) {
+        throw err;
+      }
+      await this.bridge.send('Page.stopScreencast', undefined, this.sessionId);
+      await this.bridge.send('Page.startScreencast', params, this.sessionId);
+    }
   }
 
   /**

@@ -482,7 +482,7 @@ export class Session {
       targetId,
       this.clock.setTimer(() => {
         this.abandoned.delete(targetId);
-        void this.teardownTarget(targetId);
+        this.discardTarget(targetId);
       }, ABANDONED_TARGET_LINGER_MS),
     );
   }
@@ -754,7 +754,7 @@ export class Session {
       // No `Attachment` objects are constructed in this module (see the
       // module doc), so the stream's own linger timer never runs;
       // `teardownTarget` below is the equivalent immediate teardown.
-      void this.teardownTarget(targetId);
+      this.discardTarget(targetId);
     }
   }
 
@@ -773,6 +773,15 @@ export class Session {
     });
     this.tearingDown.set(targetId, p);
     return p;
+  }
+
+  /**
+   * {@link teardownTarget} where nobody waits for the outcome. Chrome can
+   * refuse or lose any call made on the way, and a rejection nobody handles
+   * ends the whole gateway, with every other viewer on it.
+   */
+  private discardTarget(targetId: string): void {
+    this.teardownTarget(targetId).catch(() => undefined);
   }
 
   private async runTeardown(targetId: string): Promise<void> {
@@ -1244,17 +1253,20 @@ export class Session {
     if (!per) return;
 
     this.applyEvent('instanceRecovering');
-    void this.recoveryRunner.trigger(per.recoveryTarget, signal).then((outcome) => {
-      if (
-        outcome.kind === 'recovered' ||
-        outcome.kind === 'exhausted_but_alive' ||
-        outcome.kind === 'rederived_healthy'
-      ) {
-        if (this._state === 'recovering') {
-          this.applyEvent('recovered', { instanceReady: true });
+    void this.recoveryRunner
+      .trigger(per.recoveryTarget, signal)
+      .then((outcome) => {
+        if (
+          outcome.kind === 'recovered' ||
+          outcome.kind === 'exhausted_but_alive' ||
+          outcome.kind === 'rederived_healthy'
+        ) {
+          if (this._state === 'recovering') {
+            this.applyEvent('recovered', { instanceReady: true });
+          }
         }
-      }
-    });
+      })
+      .catch(() => undefined); // same reason as `discardTarget`
   }
 
   private handleUnrecoverable(event: {
@@ -1264,7 +1276,7 @@ export class Session {
     readonly crashConditionsTried?: readonly unknown[];
   }): void {
     this.onEffect({ kind: 'recovery.unrecoverable', event: event as never });
-    void this.teardownTarget(event.targetId);
+    this.discardTarget(event.targetId);
     this.applyEvent('unrecoverable');
     this.onEffect({
       kind: 'close_all_viewers',
@@ -1719,7 +1731,7 @@ export class Session {
       unsub();
     }
     for (const targetId of [...this.perTarget.keys()]) {
-      void this.teardownTarget(targetId);
+      this.discardTarget(targetId);
     }
   }
 }

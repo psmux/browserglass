@@ -364,6 +364,14 @@ export const serveCommand = defineCommand({
       },
     );
 
+    // One failed background call must not end the gateway: that closes the
+    // live picture of every viewer. It is logged in full instead.
+    process.on('unhandledRejection', (err) => {
+      printer.error(
+        `a background task failed, the gateway keeps running: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`,
+      );
+    });
+
     let shuttingDown = false;
     const shutdown = (signal: string): void => {
       if (shuttingDown) return;
